@@ -33,6 +33,7 @@
 #endif //precompiled headers
 
 #include <wx/mstream.h>
+#include <wx/imagpng.h>
 #include <algorithm>
 #include <cmath>
 #include <map>
@@ -59,32 +60,43 @@ static wxMemoryInputStream YachtGrey  ("\211PNG\r\n\032\n\000\000\000\rIHDR\000\
 static wxPoint yacht_shape[4]        = { wxPoint(9,0), wxPoint(1,32), wxPoint(9,27), wxPoint(17,32) };
 static wxPoint ship_shape[3]         = { wxPoint(9,0), wxPoint(1,32), wxPoint(17,32) };
 static wxPoint base_shape[5]         = { wxPoint(0,22), wxPoint(0, 8), wxPoint(10, 0), wxPoint(19, 8), wxPoint(19, 22) };
-static const wxColor *state_color[4] = { wxGREEN, wxRED, wxLIGHT_GREY, wxYELLOW };
 
-static const wxImage   *TargetImg[4] = {
-    new wxImage(ShipGreen),
-    new wxImage(ShipRed),
-    new wxImage(ShipGrey),
-    new wxImage(ShipYellow)
-};
-
-static const wxImage   *YachtImg[4] = {
-    new wxImage(YachtGreen),
-    new wxImage(YachtRed),
-    new wxImage(YachtGrey),
-    new wxImage(YachtYellow)
-};
+// The images are decoded on first use, not while the library loads: on
+// Android the plugin links its own static wx, which has no PNG handler
+// and no running wx at that moment.
+static const wxImage   *TargetImg[4] = { 0, 0, 0, 0 };
+static const wxImage   *YachtImg[4]  = { 0, 0, 0, 0 };
+static const wxImage   *BaseImg      = 0;
 
 // Base station
 static wxMemoryInputStream BaseStation ("\211PNG\r\n\032\n\000\000\000\rIHDR\000\000\000\023\000\000\000\027\b\006\000\000\000\351\301t\332\000\000\000\004sBIT\b\b\b\b|\bd\210\000\000\000\011pHYs\000\000\r\327\000\000\r\327\001B(\233x\000\000\000\031tEXtSoftware\000www.inkscape.org\233\356<\032\000\000\000\323IDAT8\215\355\322\255JDQ\024\305\361\337\276\n\032\004\2030Y'X,\023\304`1\013>\202\006\301h\266\033|\006Alc\260\011f\215\266\301W\3200E\233O\260-7\b\036\317\275L2\334\005\247\034\366\372\263\366\207\314T{8\300\013\366:k+\220\300\005n1\302\035\316k\260FA\021\261\216{|e\346Yf~f\3461\226#b\032\021k%_)\321\004\317\330\375#\361>\236\260Sm\023\247x\300F\307\034Gx\304\311/\030Vq\203K4]\203n=K\270\3025V\332?\3436\366a\037H\001z\324\372\3070\303\346\"\240\037\300-\314\032\3143\363\275\270\235\236\312\3147\314\213\247\261\250\006\330\000\033`\377\023\026\370\300k\317\332\232\266\277\001\265\364?\353L\240/\231\000\000\000\000IEND\256B`\202", 342);
-static const wxImage   *BaseImg = new wxImage(BaseStation);
+static const wxImage *LoadPng(wxMemoryInputStream &stream) {
+    stream.SeekI(0);
+    return new wxImage(stream, wxBITMAP_TYPE_PNG);
+}
+
+static void InitTargetImages() {
+    if (BaseImg) return;
+    if (!wxImage::FindHandler(wxBITMAP_TYPE_PNG)) {
+        wxImage::AddHandler(new wxPNGHandler);
+    }
+    TargetImg[0] = LoadPng(ShipGreen);
+    TargetImg[1] = LoadPng(ShipRed);
+    TargetImg[2] = LoadPng(ShipGrey);
+    TargetImg[3] = LoadPng(ShipYellow);
+    YachtImg[0]  = LoadPng(YachtGreen);
+    YachtImg[1]  = LoadPng(YachtRed);
+    YachtImg[2]  = LoadPng(YachtGrey);
+    YachtImg[3]  = LoadPng(YachtYellow);
+    BaseImg      = LoadPng(BaseStation);
+}
 
 // The images above are drawn for a 96 dpi screen. Return a copy enlarged
 // for the current screen scale, cached so it is only resampled once.
 static const wxImage &ScaledImage(const wxImage *src, double scale) {
     static std::map<const wxImage *, wxImage> cache;
     static double cachedScale = 0.0;
-    if (fabs(scale - 1.0) < 0.01) return *src;
+    if (!src->IsOk() || fabs(scale - 1.0) < 0.01) return *src;
     if (scale != cachedScale) {
         cache.clear();
         cachedScale = scale;
@@ -139,7 +151,7 @@ Target::Target()
     Cog( 0.0 ),
     Sog( 0.0 ),
     Rot( 0 ),
-    TargetWidth( TargetImg[PI_AIS_NO_ALARM]->GetWidth() ),
+    TargetWidth( (InitTargetImages(), TargetImg[PI_AIS_NO_ALARM]->GetWidth()) ),
     TargetHeight( TargetImg[PI_AIS_NO_ALARM]->GetHeight() ),
     Scale( 1.0 )
 {
@@ -321,13 +333,15 @@ void Target::DrawShape(wxDC& dc, const int x, const int y, const double cog) {
             State=(plugin_ais_alarm_type)3;
         }
         if (Tclass==AIS_BASE) {
-            bm= wxBitmap(ScaledImage(BaseImg, Scale));
+            if (BaseImg->IsOk()) bm= wxBitmap(ScaledImage(BaseImg, Scale));
         } else {
             const wxImage &img = (Tclass==AIS_CLASS_B)
                 ? ScaledImage(YachtImg[State], Scale)
                 : ScaledImage(TargetImg[State], Scale);
-            wxPoint c(img.GetWidth()/2, img.GetHeight()/2);
-            bm= wxBitmap(img.Rotate(-cog, c));
+            if (img.IsOk()) {
+                wxPoint c(img.GetWidth()/2, img.GetHeight()/2);
+                bm= wxBitmap(img.Rotate(-cog, c));
+            }
         }
 
         // put the center of the rotated image on the calculated spot
@@ -335,7 +349,7 @@ void Target::DrawShape(wxDC& dc, const int x, const int y, const double cog) {
         int cy = y - bm.GetHeight()/2;
 
         // Draw the target image and id
-        dc.DrawBitmap(bm, cx,cy);
+        if (bm.IsOk()) dc.DrawBitmap(bm, cx,cy);
 
 //Took out by PR but we may need it.
         // Draw anchor ball for anchored or moored vessels

@@ -119,6 +119,9 @@ public:
     void OnLeftMouse( const wxPoint &curpos );
     void OnMouseScroll( const int rotation );
     void paintEvent( wxPaintEvent& event );
+    void SaveState();                 // hand position and size to the plugin
+    void Reopen();                    // show again after a hide (Android)
+    void StopTimer();
 
 private:
     void OnClose(wxCloseEvent& event);

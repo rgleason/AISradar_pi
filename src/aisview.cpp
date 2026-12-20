@@ -89,6 +89,28 @@ AisFrame::AisFrame()
 }
 
 AisFrame::~AisFrame( ) {
+    // Deleted directly by the plugin's DeInit: make sure no timer outlives us
+    StopTimer();
+    delete m_pViewState;
+    m_pViewState = 0;
+}
+
+
+void AisFrame::StopTimer() {
+    if (m_Timer) {
+        m_Timer->Stop();
+        delete m_Timer;
+        m_Timer = 0;
+    }
+}
+
+
+void AisFrame::SaveState() {
+    if (!pPlugIn || !m_pViewState) return;
+    pPlugIn->SetAisFrameX(m_pViewState->GetPos().x);
+    pPlugIn->SetAisFrameY(m_pViewState->GetPos().y);
+    pPlugIn->SetAisFrameSizeX(m_pViewState->GetSize().GetWidth());
+    pPlugIn->SetAisFrameSizeY(m_pViewState->GetSize().GetHeight());
 }
 
 
@@ -197,16 +219,31 @@ void AisFrame::SetColourScheme(PI_ColorScheme cs) {
 }
 
 
+void AisFrame::Reopen() {
+    if (m_Timer) m_Timer->Start(2000);
+    Show();
+    Raise();
+}
+
+
 void AisFrame::OnClose ( wxCloseEvent& event ) {
-    // Stop timer if still running
-    m_Timer->Stop();
-    delete m_Timer;
+#ifdef __OCPN__ANDROID__
+    // On Android only hide the window, as celestial_navigation_pi does.
+    // Destroy() is deferred to an idle queue that this plugin's private wx
+    // may never run, so the window could outlive the library. The plugin
+    // deletes it synchronously in DeInit, and the toolbar shows it again.
+    if (m_Timer) m_Timer->Stop();
+    SaveState();
+    Hide();
+    pPlugIn->OnAisFrameHidden();
+    return;
+#endif
+    // Stop timer if still running. Destroy() is deferred, so paint and
+    // size events can still arrive: render() checks for the null timer.
+    StopTimer();
 
     // Save window size
-    pPlugIn->SetAisFrameX(m_pViewState->GetPos().x);
-    pPlugIn->SetAisFrameY(m_pViewState->GetPos().y);
-    pPlugIn->SetAisFrameSizeX(m_pViewState->GetSize().GetWidth());
-    pPlugIn->SetAisFrameSizeY(m_pViewState->GetSize().GetHeight());
+    SaveState();
 
     // Cleanup
     //RequestRefresh(pParent);
@@ -305,6 +342,8 @@ void AisFrame::paintEvent(wxPaintEvent & event) {
 
 
 void AisFrame::render(wxDC& dc)     {
+    // Closing (Destroy() pending) or hidden (Android): do not restart the timer
+    if (!m_Timer || !IsShown()) return;
     m_Timer->Start(RESTART);
     // Pick up changes of the OpenCPN user interface scale or screen
     m_Scale = AisViewScale(this);

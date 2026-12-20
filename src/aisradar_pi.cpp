@@ -34,13 +34,30 @@
 #endif //precompiled headers
 
 #include <wx/fileconf.h>
+#include <wx/filename.h>
+#include <wx/weakref.h>
+#include <vector>
 #include "aisradar_pi.h"
+
+#ifdef __OCPN__ANDROID__
+#include <QCoreApplication>
+#include <QEvent>
+#include <QPointer>
+#include <QWidget>
+#include <dlfcn.h>
+#endif
 
 #include "icons.h"				  
 
 // the class factories, used to create and destroy instances of the PlugIn
 
 extern "C" DECL_EXP opencpn_plugin* create_pi(void *ppimgr) {
+#ifdef __OCPN__ANDROID__
+    // The Android support archive supplies private static wx libraries. Their
+    // stock lists (colours, pens, brushes, fonts) are not initialized by the
+    // host's separate wxApp instance. Same as celestial_navigation_pi.
+    if (!wxTheColourDatabase) wxInitializeStockLists();
+#endif
     return new aisradar_pi(ppimgr);
 }
 
@@ -64,8 +81,35 @@ extern "C" DECL_EXP void destroy_pi(opencpn_plugin* p) {
 //
 //---------------------------------------------------------------------------------------------------------
 
+#ifdef __OCPN__ANDROID__
+// OpenCPN 5.14 copies the Plugins-list icon with pbm0->GetSubBitmap(), then
+// unloads a disabled plugin (a new import starts disabled) and keeps the copy.
+// GetSubBitmap() is virtual, so it runs in whichever wx built the wxBitmap
+// object. On Android this plugin links its own static wx: a wxBitmap it built
+// makes a copy whose data has a vtable inside this library, and the next
+// Plugins list crashes in wxGDIObject::IsOk() once the library is unloaded.
+// The host must therefore build the wxBitmap object itself, not only its
+// image: m_panelBitmap is initialized directly from GetBitmapFromSVGFile(),
+// which C++17 guarantees constructs it in place inside OpenCPN's libgorp.
+// Assigning or copying into it would run this library's wx again.
+// Same fix as celestial_navigation_pi 2.9.16.
+static_assert(__cplusplus >= 201703L,
+              "Android panel icon relies on C++17 guaranteed copy elision");
+
+static wxBitmap HostBuiltPanelBitmap() {
+    wxFileName svg;
+    svg.SetPath(GetPluginDataDir("aisradar_pi"));
+    svg.AppendDir("data");
+    svg.SetFullName("aisradar_panel.svg");
+    return GetBitmapFromSVGFile(svg.GetFullPath(), 128, 128);
+}
+#endif
+
 aisradar_pi::aisradar_pi(void *ppimgr)
 : opencpn_plugin_118(ppimgr),
+#ifdef __OCPN__ANDROID__
+    m_panelBitmap(HostBuiltPanelBitmap()),
+#endif
     m_pconfig(0),
     m_parent_window(0),
     m_pAisFrame(0),
@@ -89,7 +133,10 @@ aisradar_pi::aisradar_pi(void *ppimgr)
     m_pAisShowIcon(0),
     m_pAisUseAis(0)
 {
-
+    // On Android the plugin has its own static wx without image handlers
+    if (!wxImage::FindHandler(wxBITMAP_TYPE_PNG)) {
+        wxInitAllImageHandlers();
+    }
     initialize_images();
 
 	// Create the PlugIn icons  -from shipdriver
@@ -97,6 +144,12 @@ aisradar_pi::aisradar_pi(void *ppimgr)
     // Plugin Manager icon. OpenCPN rescales it to the font size and screen
     // density, so render the SVG large: shrinking stays sharp, enlarging
     // the 32x32 PNG would blur. The PNG is only a fallback.
+#ifdef __OCPN__ANDROID__
+    // m_panelBitmap was built by OpenCPN in the initializer list: never
+    // assign to it here (see HostBuiltPanelBitmap).
+    if (!m_panelBitmap.IsOk())
+        wxLogWarning("AISradar Panel icon has NOT been loaded");
+#else
     wxFileName fn;
     auto path = GetPluginDataDir("aisradar_pi");
     fn.SetPath(path);
@@ -107,15 +160,13 @@ aisradar_pi::aisradar_pi(void *ppimgr)
     }
     if (!m_panelBitmap.IsOk()) {
         fn.SetFullName("aisradar_panel.png");
-        if (!wxImage::CanRead(fn.GetFullPath())) {
-            wxInitAllImageHandlers();
-        }
         wxImage panelIcon(fn.GetFullPath());
         if (panelIcon.IsOk())
             m_panelBitmap = wxBitmap(panelIcon);
         else
             wxLogWarning("AISradar Panel icon has NOT been loaded");
     }
+#endif
 // End of from Shipdriver	
 
 
@@ -193,9 +244,72 @@ int aisradar_pi::Init(void) {
 // Removed WANTS_PREFERENCES | before AIS
 
 bool aisradar_pi::DeInit(void) {
-    if(m_pAisFrame) {
-        m_pAisFrame->Close();
+#ifdef __OCPN__ANDROID__
+    // wxWindow::Destroy delegates scheduling to the host wxApp, whose idle
+    // queue may not run during Plugin Manager's modal import. Collect only
+    // this private static wx library's windows (including an AIS window
+    // already closed with Destroy() pending), and remove these exact objects
+    // from either queue before releasing them synchronously before dlclose.
+    // Same as celestial_navigation_pi 2.9.16.
+    void* host = dlopen("libgorp.so", RTLD_NOW | RTLD_NOLOAD);
+    auto* hostPending = host ? reinterpret_cast<wxList*>(dlsym(host, "wxPendingDelete")) : nullptr;
+    if (host) dlclose(host);
+    std::vector<wxWeakRef<wxWindow>> ownedWindows;
+    std::vector<QPointer<QWidget>> ownedNativeWindows;
+    for (auto node = wxTopLevelWindows.GetFirst(); node; node = node->GetNext()) {
+        ownedWindows.emplace_back(node->GetData());
+        ownedNativeWindows.emplace_back(node->GetData()->GetHandle());
     }
+    auto removePending = [hostPending](wxWindow* window) {
+        wxPendingDelete.DeleteObject(window);
+        if (hostPending && hostPending != &wxPendingDelete)
+            hostPending->DeleteObject(window);
+    };
+    for (auto& window : ownedWindows) if (window) removePending(window.get());
+#endif
+
+    if (m_pAisFrame) {
+        // Do not go through Close(): its Destroy() is deferred, and the
+        // window could then outlive this library. Delete it synchronously.
+        AisFrame *frame = m_pAisFrame;
+        frame->SaveState();
+        m_pAisFrame = 0;
+        frame->Hide();
+        delete frame;
+    }
+    SaveConfig();
+
+    if (m_leftclick_tool_id) {
+        RemovePlugInTool(m_leftclick_tool_id);
+        m_leftclick_tool_id = 0;
+    }
+
+#ifdef __OCPN__ANDROID__
+    for (auto& window : ownedWindows) {
+        if (!window) continue;
+        removePending(window.get());
+        delete window.get();
+    }
+    // The pinned wxQt defers native widget destruction even after the wx
+    // wrapper is gone. A queued Qt event can then call a plugin vtable after
+    // dlclose. Clear the wx handler properties and release these exact owned
+    // native roots while plugin code is still mapped. QPointer makes an
+    // entry already deleted with its parent harmless.
+    for (auto& native : ownedNativeWindows) {
+        if (!native) continue;
+        const auto widgets = native->findChildren<QWidget*>();
+        for (auto* widget : widgets) {
+            wxWindow::QtStoreWindowPointer(widget, nullptr);
+            widget->blockSignals(true);
+        }
+        wxWindow::QtStoreWindowPointer(native.data(), nullptr);
+        native->blockSignals(true);
+        delete native.data();
+    }
+    // Complete only already-scheduled Qt deletions while our vtables remain
+    // mapped; do not pump input, timers, paint or worker callbacks.
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+#endif
     return true;
 }
 
@@ -334,6 +448,12 @@ void aisradar_pi::OnToolbarToolCallback(int id) {
         );
         m_pAisFrame->Show();
         if (m_leftclick_tool_id) SetToolbarItemState(m_leftclick_tool_id, true);
+#ifdef __OCPN__ANDROID__
+    } else if (!m_pAisFrame->IsShown()) {
+        // Closed windows are only hidden on Android: show it again
+        m_pAisFrame->Reopen();
+        if (m_leftclick_tool_id) SetToolbarItemState(m_leftclick_tool_id, true);
+#endif
     } else {
         m_pAisFrame->Close(true);
     }
@@ -394,6 +514,13 @@ void aisradar_pi::SetPluginMessage(wxString &message_id, wxString &message_body)
 //        }
 //    }
 //  TODO: implement parse routine
+}
+
+
+void aisradar_pi::OnAisFrameHidden() {
+    // Android: the window was hidden, not destroyed; it is deleted in DeInit
+    if (m_leftclick_tool_id) SetToolbarItemState(m_leftclick_tool_id, false);
+    SaveConfig();
 }
 
 
