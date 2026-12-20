@@ -439,7 +439,7 @@ void aisradar_pi::OnToolbarToolCallback(int id) {
         m_pAisFrame->Create ( m_parent_window,
             this,
             -1,
-            wxString::Format(_T("AIS Radar View %d.%d"),
+            wxString::Format(_T("AISradar %d.%d"),
                 PLUGIN_VERSION_MAJOR,
                 PLUGIN_VERSION_MINOR
             ),

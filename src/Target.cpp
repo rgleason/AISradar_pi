@@ -301,16 +301,14 @@ void Target::DrawSpecialState(wxDC &dc, const int x, const int y, const double c
 
 
 void Target::ShowName(wxDC& dc, const int x, const int y) {
-        // Use OpenCPN's "AIS Target Name" font: it follows the user's
-        // font settings and the screen density
-        wxFont fnt = dc.GetFont();
-        wxFont *pf = GetOCPNScaledFont_PlugIn(wxGetTranslation(wxS("AIS Target Name")), 0);
-        if (pf && pf->IsOk()) {
-            fnt = *pf;
+        // Font set by the AIS window, derived from its base font
+        if (LabelFont.IsOk()) {
+            dc.SetFont(LabelFont);
         } else {
+            wxFont fnt = dc.GetFont();
             fnt.SetPointSize(8);
+            dc.SetFont(fnt);
         }
-        dc.SetFont(fnt);
         wxString label;
         if (Name.StartsWith(wxT("Unknown"))) {
             label = wxString::Format(wxT("%07d"),Mmsi);

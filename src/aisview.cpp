@@ -30,8 +30,15 @@
 #include <wx/debug.h>
 #include <wx/fileconf.h>
 #include <math.h>
+#include <algorithm>
+#include <cmath>
 #include "aisradar_pi.h"
 #include "Canvas.h"
+
+#ifdef __OCPN__ANDROID__
+#include <QtAndroidExtras/QAndroidJniObject>
+#include <QtAndroidExtras/QtAndroid>
+#endif
 
 static const double    RangeData[9] = {
     0.25, 0.5, 1, 2, 4, 8, 12, 16, 32
@@ -145,6 +152,10 @@ bool AisFrame::Create ( wxWindow *parent, aisradar_pi *ppi, wxWindowID id,
         return false;
     }
 
+    // One base font for every control; children created below inherit it
+    m_Font = AisViewFont(this);
+    if (m_Font.IsOk()) SetFont(m_Font);
+
     // Add panel to contents of frame
     wxPanel *panel = new wxPanel(this, plCanvasId );
     panel->SetAutoLayout(true);
@@ -167,8 +178,8 @@ bool AisFrame::Create ( wxWindow *parent, aisradar_pi *ppi, wxWindowID id,
     vbox->Add(canvas, 1, wxALL | wxEXPAND, margin);
 
     // Add controls
-    wxStaticBox    *sb=new wxStaticBox(panel,wxID_ANY, _("Options"));
-    wxStaticBoxSizer *controls = new wxStaticBoxSizer(sb, wxHORIZONTAL);
+    // One plain row: Range [..] NM  North Up  EBL  (and the resize grip)
+    wxBoxSizer *controls = new wxBoxSizer(wxHORIZONTAL);
     wxStaticText *st1 = new wxStaticText(panel,wxID_ANY,_("Range"));
     controls->Add(st1,0,wxRIGHT | wxALIGN_CENTER_VERTICAL,margin);
     m_pRange = new wxComboBox(panel, cbRangeId, wxT(""));
@@ -182,9 +193,9 @@ bool AisFrame::Create ( wxWindow *parent, aisradar_pi *ppi, wxWindowID id,
     m_pRange->Append(wxT("16")  );
     m_pRange->Append(wxT("32")  );
     m_pRange->SetSelection(pPlugIn->GetAisRange());
-    controls->Add(m_pRange);
+    controls->Add(m_pRange, 0, wxALIGN_CENTER_VERTICAL);
 
-    wxStaticText *st2 = new wxStaticText(panel,wxID_ANY,_("Nautical Miles"));
+    wxStaticText *st2 = new wxStaticText(panel,wxID_ANY,_("NM"));
     controls->Add(st2,0,wxRIGHT|wxLEFT|wxALIGN_CENTER_VERTICAL,margin);
 
     m_pNorthUp = new wxCheckBox(panel, cbNorthUpId, _("North Up"));
@@ -194,9 +205,19 @@ bool AisFrame::Create ( wxWindow *parent, aisradar_pi *ppi, wxWindowID id,
     m_pBearingLine = new wxCheckBox(panel, cbBearingLineId, _("EBL"));
     m_pBearingLine->SetValue(false);
     controls->Add(m_pBearingLine, 0, wxLEFT|wxALIGN_CENTER_VERTICAL, 2*margin);
-    vbox->Add(controls, 0, wxEXPAND | wxALL, margin);
 #ifdef AISVIEW_OWN_DECORATIONS
-    CreateResizeGrip(panel, vbox);
+    CreateResizeGrip(panel, controls);
+#endif
+    vbox->Add(controls, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, margin);
+
+    // Native controls do not always inherit: set the font on each one
+    ApplyFont(panel);
+#ifdef __OCPN__ANDROID__
+    // Finger sized controls, the same height as the Close button
+    int touch = std::max(GetCharHeight() * 2, AisScaled(32, m_Scale));
+    m_pRange->SetMinSize(wxSize(-1, touch));
+    m_pNorthUp->SetMinSize(wxSize(-1, touch));
+    m_pBearingLine->SetMinSize(wxSize(-1, touch));
 #endif
 
     // Add timer
@@ -395,6 +416,12 @@ void AisFrame::renderBoats(wxDC& dc, wxPoint &center, wxSize &size, int radius, 
     // Set generic details for all targets
     dt.SetCanvas(center,radius, m_BgColour);
     dt.SetScale(m_Scale);
+    // Target names a little smaller than the other text, never below 8 pt
+    if (m_Font.IsOk()) {
+        wxFont label = m_Font;
+        label.SetPointSize(std::max(8, wxRound(m_Font.GetPointSize() * 0.85)));
+        dt.SetLabelFont(label);
+    }
     dt.SetNavDetails(RangeData[m_pRange->GetSelection()], offset, m_ShowCogArrows, m_CogArrowMinutes);
 
     for( it = (*AisTargets).begin(); it != (*AisTargets).end(); ++it ) {
@@ -438,13 +465,9 @@ void AisFrame::renderRange(wxDC& dc, wxPoint &center, wxSize &size, int radius) 
     dc.DrawLine( size.GetWidth()/2,0, size.GetWidth()/2, size.GetHeight());
     dc.DrawLine( 0,size.GetHeight()/2, size.GetWidth(), size.GetHeight()/2);
 
-    // Draw the range description, in a larger version of the
-    // OpenCPN dialog font (follows the user's font settings and the screen)
-    wxFont fnt = dc.GetFont();
-    wxFont *dlgFont = GetOCPNScaledFont_PlugIn(wxGetTranslation(wxS("Dialog")), 0);
-    if (dlgFont && dlgFont->IsOk()) fnt = *dlgFont;
-    fnt.SetPointSize(wxRound(fnt.GetPointSize() * 1.4));
-    dc.SetFont(fnt);
+    // Draw the range description: radar text uses the window's base font,
+    // the same size as the controls below it
+    if (m_Font.IsOk()) dc.SetFont(m_Font);
     float Range=RangeData[m_pRange->GetSelection()];
     dc.DrawText(wxString::Format(wxT("%s %2.2f"), _("Range"),Range  ), margin, 0);
 
@@ -512,17 +535,14 @@ void AisFrame::CreateTitleBar(wxWindow *parent, wxSizer *sizer, const wxString& 
     wxBoxSizer *tbox = new wxBoxSizer(wxHORIZONTAL);
     m_pTitleBar->SetSizer(tbox);
 
-    // Close "X" in the upper left corner
-    m_pCloseBtn = new wxButton(m_pTitleBar, wxID_CLOSE, wxT("X"),
-        wxDefaultPosition, wxSize(btn, btn), wxBU_EXACTFIT);
-    wxFont f = m_pCloseBtn->GetFont();
-    f.SetWeight(wxFONTWEIGHT_BOLD);
-    m_pCloseBtn->SetFont(f);
-    m_pCloseBtn->Bind(wxEVT_BUTTON, &AisFrame::OnCloseButton, this);
-    tbox->Add(m_pCloseBtn, 0, wxALIGN_CENTER_VERTICAL | wxALL, 2);
-
+    // Caption on the left, "Close" (normal font) at the right
     m_pTitle = new wxStaticText(m_pTitleBar, wxID_ANY, caption);
     tbox->Add(m_pTitle, 1, wxALIGN_CENTER_VERTICAL | wxLEFT | wxRIGHT, ch);
+
+    m_pCloseBtn = new wxButton(m_pTitleBar, wxID_ANY, _("Close"));
+    m_pCloseBtn->SetMinSize(wxSize(-1, btn));
+    m_pCloseBtn->Bind(wxEVT_BUTTON, &AisFrame::OnCloseButton, this);
+    tbox->Add(m_pCloseBtn, 0, wxALIGN_CENTER_VERTICAL | wxALL, 2);
     tbox->SetMinSize(wxSize(-1, btn + 4));
 
     // Drag the title bar (or its text) to move the dialog
@@ -549,7 +569,9 @@ void AisFrame::CreateResizeGrip(wxWindow *parent, wxSizer *sizer) {
     m_pGrip->Bind(wxEVT_MOTION, &AisFrame::OnDragMotion, this);
     m_pGrip->Bind(wxEVT_LEFT_UP, &AisFrame::OnDragEnd, this);
     m_pGrip->Bind(wxEVT_MOUSE_CAPTURE_LOST, &AisFrame::OnDragLost, this);
-    sizer->Add(m_pGrip, 0, wxALIGN_RIGHT);
+    // At the end of the controls row, in the bottom right corner
+    sizer->AddStretchSpacer(1);
+    sizer->Add(m_pGrip, 0, wxALIGN_BOTTOM);
 }
 
 
@@ -672,4 +694,48 @@ int AisFrame::MinRadius() {
     int r = AisScaled(MIN_RADIUS, m_Scale);
     if (limit > 0) r = std::min(r, limit);
     return std::max(r, 50);
+}
+
+
+//---------------------------------------------------------------------------------------
+//          Fonts
+//---------------------------------------------------------------------------------------
+#ifdef __OCPN__ANDROID__
+// 16 pt scaled by the Android "Font size" setting (scaledDensity/density),
+// exactly as celestial_navigation_pi's CN_FontPointSize().
+static int AndroidFontPointSize(int base = 16) {
+    const auto resources = QtAndroid::androidActivity().callObjectMethod(
+        "getResources", "()Landroid/content/res/Resources;");
+    const auto metrics = resources.callObjectMethod(
+        "getDisplayMetrics", "()Landroid/util/DisplayMetrics;");
+    if (!metrics.isValid()) return base;
+    const float density = metrics.getField<jfloat>("density");
+    const float scaled = metrics.getField<jfloat>("scaledDensity");
+    return density > 0 ? std::max(base, (int)std::lround(base * scaled / density)) : base;
+}
+#endif
+
+
+wxFont AisViewFont(wxWindow *win) {
+    wxFont font = win ? win->GetFont() : wxFont();
+    if (!font.IsOk()) font = wxFont(wxFontInfo(10));
+#ifdef __OCPN__ANDROID__
+    // Built from this plugin's own wx (no host font objects on Android)
+    font.SetPointSize(AndroidFontPointSize());
+#else
+    // The user's OpenCPN "Dialog" font, as most plugins use
+    wxFont *dlg = GetOCPNScaledFont_PlugIn(wxGetTranslation(wxS("Dialog")), 0);
+    if (dlg && dlg->IsOk()) font = *dlg;
+#endif
+    return font;
+}
+
+
+void AisFrame::ApplyFont(wxWindow *win) {
+    if (!m_Font.IsOk() || !win) return;
+    win->SetFont(m_Font);
+    for (wxWindowList::compatibility_iterator node = win->GetChildren().GetFirst();
+         node; node = node->GetNext()) {
+        ApplyFont(node->GetData());
+    }
 }

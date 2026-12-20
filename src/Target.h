@@ -104,6 +104,7 @@ public:
                    int rot
                     );
     void SetScale(double scale);                                  // screen scale factor
+    void SetLabelFont(const wxFont &font) { LabelFont = font; }   // target name font
     bool Render( wxDC& dc);                                       // render the target
 
 private:
@@ -135,6 +136,7 @@ private:
     int                       TargetHeight;
     wxPoint                   TargetCenter;
     double                    Scale;
+    wxFont                    LabelFont;
 };
 
 #endif

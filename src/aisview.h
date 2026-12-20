@@ -48,6 +48,10 @@
 double AisViewScale(wxWindow *win);
 // Round a design size in pixels to screen pixels, never below 1
 int    AisScaled(double design_px, double scale);
+// The one base font for all text in the AIS window (controls and radar).
+// Android: 16 pt times the user's Android text size setting, as in
+// celestial_navigation_pi. Desktop: OpenCPN's "Dialog" font.
+wxFont AisViewFont(wxWindow *win);
 
 // On Android (wxQt) there is no window manager: top-level dialogs get no
 // title bar, close box or resize border. Draw our own there.
@@ -136,6 +140,7 @@ private:
     void renderBoats(wxDC& dc, wxPoint &center, wxSize &size, int radius, ArrayOfPlugIn_AIS_Targets *AisTargets );
     void TrimAisField(wxString *fld);
     int  MinRadius();
+    void ApplyFont(wxWindow *win);
     
     //    Data
     wxWindow               *pParent;
@@ -150,6 +155,7 @@ private:
     int                     m_Range;
     ViewState              *m_pViewState;
     double                  m_Scale;
+    wxFont                  m_Font;
 
 #ifdef AISVIEW_OWN_DECORATIONS
     void CreateTitleBar(wxWindow *parent, wxSizer *sizer, const wxString& caption);
