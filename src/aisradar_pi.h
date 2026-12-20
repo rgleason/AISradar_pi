@@ -103,6 +103,7 @@ public:
 
 private:
     bool LoadConfig(void);
+    void AddToolbarIcon(void);
     bool SaveConfig(void);
 
 private:

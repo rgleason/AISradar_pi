@@ -94,26 +94,28 @@ aisradar_pi::aisradar_pi(void *ppimgr)
 
 	// Create the PlugIn icons  -from shipdriver
     // loads png file for the listing panel icon
+    // Plugin Manager icon. OpenCPN rescales it to the font size and screen
+    // density, so render the SVG large: shrinking stays sharp, enlarging
+    // the 32x32 PNG would blur. The PNG is only a fallback.
     wxFileName fn;
     auto path = GetPluginDataDir("aisradar_pi");
     fn.SetPath(path);
     fn.AppendDir("data");
-    fn.SetFullName("aisradar_panel.png");
-
-    path = fn.GetFullPath();
-
-    wxInitAllImageHandlers();
-
-    wxLogDebug(wxString("Using icon path: ") + path);
-    if (!wxImage::CanRead(path)) {
-        wxLogDebug("Initiating image handlers.");
-        wxInitAllImageHandlers();
+    fn.SetFullName("aisradar_panel.svg");
+    if (fn.FileExists()) {
+        m_panelBitmap = GetBitmapFromSVGFile(fn.GetFullPath(), 128, 128);
     }
-    wxImage panelIcon(path);
-    if (panelIcon.IsOk())
-        m_panelBitmap = wxBitmap(panelIcon);
-    else
-        wxLogWarning("AISradar Panel icon has NOT been loaded");
+    if (!m_panelBitmap.IsOk()) {
+        fn.SetFullName("aisradar_panel.png");
+        if (!wxImage::CanRead(fn.GetFullPath())) {
+            wxInitAllImageHandlers();
+        }
+        wxImage panelIcon(fn.GetFullPath());
+        if (panelIcon.IsOk())
+            m_panelBitmap = wxBitmap(panelIcon);
+        else
+            wxLogWarning("AISradar Panel icon has NOT been loaded");
+    }
 // End of from Shipdriver	
 
 
@@ -178,18 +180,7 @@ int aisradar_pi::Init(void) {
 
     if(m_ais_show_icon) {
 
-// FOR SVG ICONS  - CMakeLists.txt line 72  PLUGIN_USE_SVG=ON
-		
-#ifdef PLUGIN_USE_SVG
-      m_leftclick_tool_id = InsertPlugInToolSVG(_T( "AISradar" ),
-          _svg_aisradar,  _svg_aisradar_toggled, _svg_aisradar_toggled, 
-          wxITEM_CHECK, _("AISradar"), _T( "" ), NULL, AISVIEW_TOOL_POSITION, 0, this);
-#else
-       m_leftclick_tool_id  = InsertPlugInTool
-          (_T(""), _img_ais_pi, _img_ais_pi, wxITEM_CHECK, 
-		  _("AisView"), _T(""), NULL, 
-		  AISVIEW_TOOL_POSITION, 0, this);
-#endif
+      AddToolbarIcon();
 
    }
 
@@ -296,18 +287,10 @@ void aisradar_pi::ShowPreferencesDialog( wxWindow* parent ) {
          if(m_ais_show_icon != m_pAisShowIcon->GetValue()) {
               m_ais_show_icon= m_pAisShowIcon->GetValue();
               if(m_ais_show_icon) {
- #ifdef PLUGIN_USE_SVG
-      m_leftclick_tool_id = InsertPlugInToolSVG(_T( "AISradar" ),
-          _svg_aisradar,  _svg_aisradar_toggled, _svg_aisradar_toggled, 
-          wxITEM_CHECK, _("AISradar"), _T( "" ), NULL, AISVIEW_TOOL_POSITION, 0, this);
-#else
-       m_leftclick_tool_id  = InsertPlugInTool
-          (_T(""), _img_ais_pi, _img_ais_pi, wxITEM_CHECK, 
-		  _("AisView"), _T(""), NULL, 
-		  AISVIEW_TOOL_POSITION, 0, this);
-#endif
+                   AddToolbarIcon();
               } else {
                    RemovePlugInTool(m_leftclick_tool_id);
+                   m_leftclick_tool_id = 0;
               }
          }
          m_ais_use_ais    = m_pAisUseAis->GetValue();
@@ -318,8 +301,25 @@ void aisradar_pi::ShowPreferencesDialog( wxWindow* parent ) {
 }
 
 
+void aisradar_pi::AddToolbarIcon() {
+    // FOR SVG ICONS  - CMakeLists.txt option PLUGIN_USE_SVG=ON
+    // OpenCPN renders the SVGs at the toolbar size for the screen density
+#ifdef PLUGIN_USE_SVG
+    m_leftclick_tool_id = InsertPlugInToolSVG(_T( "AISradar" ),
+        _svg_aisradar, _svg_aisradar_rollover, _svg_aisradar_toggled,
+        wxITEM_CHECK, _("AISradar"), _T( "" ), NULL, AISVIEW_TOOL_POSITION, 0, this);
+#else
+    m_leftclick_tool_id  = InsertPlugInTool
+        (_T(""), _img_ais_pi, _img_ais_pi, wxITEM_CHECK,
+         _("AisView"), _T(""), NULL,
+         AISVIEW_TOOL_POSITION, 0, this);
+#endif
+    // Keep the button in step with the window
+    SetToolbarItemState(m_leftclick_tool_id, m_pAisFrame != 0);
+}
+
+
 void aisradar_pi::OnToolbarToolCallback(int id) {
-   ::wxBell();
     if(!m_pAisFrame) {
         m_pAisFrame = new AisFrame();
         m_pAisFrame->Create ( m_parent_window,
@@ -333,6 +333,7 @@ void aisradar_pi::OnToolbarToolCallback(int id) {
             wxSize( m_ais_frame_sx, m_ais_frame_sy)
         );
         m_pAisFrame->Show();
+        if (m_leftclick_tool_id) SetToolbarItemState(m_leftclick_tool_id, true);
     } else {
         m_pAisFrame->Close(true);
     }
@@ -398,6 +399,8 @@ void aisradar_pi::SetPluginMessage(wxString &message_id, wxString &message_body)
 
 void aisradar_pi::OnAisFrameClose() {
     m_pAisFrame = 0;
+    // Window closed by its own close box: release the toolbar button
+    if (m_leftclick_tool_id) SetToolbarItemState(m_leftclick_tool_id, false);
     SaveConfig();
 }
 

@@ -74,7 +74,16 @@ AisFrame::AisFrame()
     m_BgColour(),
     m_Ebl(0.0),
     m_Range(0),
-    m_pViewState(0)
+    m_pViewState(0),
+    m_Scale(1.0)
+#ifdef AISVIEW_OWN_DECORATIONS
+    , m_pTitleBar(0),
+    m_pTitle(0),
+    m_pCloseBtn(0),
+    m_pGrip(0),
+    m_pDragWin(0),
+    m_DragMode(DRAG_NONE)
+#endif
 {
     Init();
 }
@@ -95,12 +104,18 @@ bool AisFrame::Create ( wxWindow *parent, aisradar_pi *ppi, wxWindowID id,
 {
     pParent = parent;
     pPlugIn = ppi;
+    m_Scale = AisViewScale(parent);
+#ifdef AISVIEW_OWN_DECORATIONS
+    // Caption, close box and resize border are drawn by the dialog itself
+    long wstyle = ( wxBORDER_SIMPLE | wxCLIP_CHILDREN );
+#else
     long wstyle = ( wxSYSTEM_MENU | \
         wxRESIZE_BORDER | \
         wxMAXIMIZE_BOX | \
         wxCLOSE_BOX | \
         wxCAPTION | \
         wxCLIP_CHILDREN );
+#endif
 
 //    long wstyle = wxDEFAULT_FRAME_STYLE;
     m_pViewState = new ViewState(pos, size);
@@ -113,6 +128,9 @@ bool AisFrame::Create ( wxWindow *parent, aisradar_pi *ppi, wxWindowID id,
     panel->SetAutoLayout(true);
     wxBoxSizer *vbox = new wxBoxSizer(wxVERTICAL);
     panel->SetSizer(vbox);
+#ifdef AISVIEW_OWN_DECORATIONS
+    CreateTitleBar(panel, vbox, caption);
+#endif
 
     // Add Canvas panel to draw upon
     // Use the stored size provided by the pi
@@ -123,13 +141,14 @@ bool AisFrame::Create ( wxWindow *parent, aisradar_pi *ppi, wxWindowID id,
     wxBoxSizer *cbox = new wxBoxSizer(wxVERTICAL);
     cbox->FitInside(m_pCanvas);
     canvas->Add(m_pCanvas, 1, wxEXPAND);
-    vbox->Add(canvas, 1, wxALL | wxEXPAND, 5);
+    int margin = AisScaled(5, m_Scale);
+    vbox->Add(canvas, 1, wxALL | wxEXPAND, margin);
 
     // Add controls
     wxStaticBox    *sb=new wxStaticBox(panel,wxID_ANY, _("Options"));
     wxStaticBoxSizer *controls = new wxStaticBoxSizer(sb, wxHORIZONTAL);
     wxStaticText *st1 = new wxStaticText(panel,wxID_ANY,_("Range"));
-    controls->Add(st1,0,wxRIGHT,5);
+    controls->Add(st1,0,wxRIGHT | wxALIGN_CENTER_VERTICAL,margin);
     m_pRange = new wxComboBox(panel, cbRangeId, wxT(""));
     m_pRange->Append(wxT("0.25"));
     m_pRange->Append(wxT("0.5") );
@@ -144,16 +163,19 @@ bool AisFrame::Create ( wxWindow *parent, aisradar_pi *ppi, wxWindowID id,
     controls->Add(m_pRange);
 
     wxStaticText *st2 = new wxStaticText(panel,wxID_ANY,_("Nautical Miles"));
-    controls->Add(st2,0,wxRIGHT|wxLEFT,5);
+    controls->Add(st2,0,wxRIGHT|wxLEFT|wxALIGN_CENTER_VERTICAL,margin);
 
     m_pNorthUp = new wxCheckBox(panel, cbNorthUpId, _("North Up"));
     m_pNorthUp->SetValue(pPlugIn->GetAisNorthUp());
-    controls->Add(m_pNorthUp, 0, wxLEFT, 10);
+    controls->Add(m_pNorthUp, 0, wxLEFT|wxALIGN_CENTER_VERTICAL, 2*margin);
 
     m_pBearingLine = new wxCheckBox(panel, cbBearingLineId, _("EBL"));
     m_pBearingLine->SetValue(false);
-    controls->Add(m_pBearingLine, 0, wxLEFT, 10);
-    vbox->Add(controls, 0, wxEXPAND | wxALL, 5);
+    controls->Add(m_pBearingLine, 0, wxLEFT|wxALIGN_CENTER_VERTICAL, 2*margin);
+    vbox->Add(controls, 0, wxEXPAND | wxALL, margin);
+#ifdef AISVIEW_OWN_DECORATIONS
+    CreateResizeGrip(panel, vbox);
+#endif
 
     // Add timer
     m_Timer = new wxTimer(this, tmRefreshId);
@@ -168,6 +190,9 @@ bool AisFrame::Create ( wxWindow *parent, aisradar_pi *ppi, wxWindowID id,
 void AisFrame::SetColourScheme(PI_ColorScheme cs) {
       GetGlobalColor(_T("DILG1"), &m_BgColour);
       SetBackgroundColour(m_BgColour);
+#ifdef AISVIEW_OWN_DECORATIONS
+      ApplyTitleColours();
+#endif
       this->Refresh();
 }
 
@@ -220,8 +245,8 @@ void AisFrame::OnBearingLine( wxCommandEvent& event ) {
 
 void AisFrame::OnLeftMouse(const wxPoint &curpos) {
     if (m_pBearingLine->GetValue()) {
-        int width      = std::max(m_pCanvas->GetSize().GetWidth(), (MIN_RADIUS)*2 );
-        int height     = std::max(m_pCanvas->GetSize().GetHeight(),(MIN_RADIUS)*2 );
+        int width      = std::max(m_pCanvas->GetSize().GetWidth(), MinRadius()*2 );
+        int height     = std::max(m_pCanvas->GetSize().GetHeight(),MinRadius()*2 );
         wxPoint center(width/2, height/2);
         int dx = curpos.x - center.x;
         int dy = center.y - curpos.y;    // top of screen y=0
@@ -281,13 +306,16 @@ void AisFrame::paintEvent(wxPaintEvent & event) {
 
 void AisFrame::render(wxDC& dc)     {
     m_Timer->Start(RESTART);
+    // Pick up changes of the OpenCPN user interface scale or screen
+    m_Scale = AisViewScale(this);
     // Calculate the size based on paint area size, if smaller then the minimum
     // then the default minimum size applies
-    int width  = std::max(m_pCanvas->GetSize().GetWidth(), (MIN_RADIUS)*2 );
-    int height = std::max(m_pCanvas->GetSize().GetHeight(),(MIN_RADIUS)*2 );
+    int minr   = MinRadius();
+    int width  = std::max(m_pCanvas->GetSize().GetWidth(), minr*2 );
+    int height = std::max(m_pCanvas->GetSize().GetHeight(),minr*2 );
     wxSize       size(width, height);
     wxPoint      center(width/2, height/2);
-    int radius = std::max((std::min(width,height)/2),MIN_RADIUS);
+    int radius = std::max((std::min(width,height)/2),minr);
 
     //    m_pCanvas->SetBackgroundColour (m_BgColour);
     renderRange(dc, center, size, radius);
@@ -327,6 +355,7 @@ void AisFrame::renderBoats(wxDC& dc, wxPoint &center, wxSize &size, int radius, 
 
     // Set generic details for all targets
     dt.SetCanvas(center,radius, m_BgColour);
+    dt.SetScale(m_Scale);
     dt.SetNavDetails(RangeData[m_pRange->GetSelection()], offset, m_ShowCogArrows, m_CogArrowMinutes);
 
     for( it = (*AisTargets).begin(); it != (*AisTargets).end(); ++it ) {
@@ -353,58 +382,73 @@ void AisFrame::renderRange(wxDC& dc, wxPoint &center, wxSize &size, int radius) 
     dc.SetBackground(wxBrush(m_BgColour));
     dc.Clear();
     dc.SetBrush(wxBrush(wxColour(0,0,0),wxBRUSHSTYLE_TRANSPARENT));
-    dc.SetPen( wxPen( wxColor(128,128,128), 1, wxPENSTYLE_SOLID ) );
+    int thin   = AisScaled(1, m_Scale);
+    int thick  = AisScaled(2, m_Scale);
+    int margin = AisScaled(TEXT_MARGIN, m_Scale);
+    dc.SetPen( wxPen( wxColor(128,128,128), thin, wxPENSTYLE_SOLID ) );
     dc.DrawCircle( center, radius);
-    dc.SetPen( wxPen( wxColor(128,128,128), 1, wxPENSTYLE_DOT ) );
+    dc.SetPen( wxPen( wxColor(128,128,128), thin, wxPENSTYLE_DOT ) );
     dc.DrawCircle( center, radius*0.75 );
     dc.DrawCircle( center, radius*0.50 );
     dc.DrawCircle( center, radius*0.25 );
-    dc.SetPen( wxPen( wxColor(128,128,128), 2, wxPENSTYLE_SOLID ) );
-    dc.DrawCircle( center, 10 );
+    dc.SetPen( wxPen( wxColor(128,128,128), thick, wxPENSTYLE_SOLID ) );
+    dc.DrawCircle( center, AisScaled(10, m_Scale) );
 
     // Draw the crosshairs
-    dc.SetPen( wxPen( wxColor(128,128,128), 1, wxPENSTYLE_DOT ) );
+    dc.SetPen( wxPen( wxColor(128,128,128), thin, wxPENSTYLE_DOT ) );
     dc.DrawLine( size.GetWidth()/2,0, size.GetWidth()/2, size.GetHeight());
     dc.DrawLine( 0,size.GetHeight()/2, size.GetWidth(), size.GetHeight()/2);
 
-    // Draw the range description
+    // Draw the range description, in a larger version of the
+    // OpenCPN dialog font (follows the user's font settings and the screen)
     wxFont fnt = dc.GetFont();
-    fnt.SetPointSize(14);
-    int fh=fnt.GetPointSize();
+    wxFont *dlgFont = GetOCPNScaledFont_PlugIn(wxGetTranslation(wxS("Dialog")), 0);
+    if (dlgFont && dlgFont->IsOk()) fnt = *dlgFont;
+    fnt.SetPointSize(wxRound(fnt.GetPointSize() * 1.4));
     dc.SetFont(fnt);
     float Range=RangeData[m_pRange->GetSelection()];
-    dc.DrawText(wxString::Format(wxT("%s %2.2f"), _("Range"),Range  ), 0, 0);
+    dc.DrawText(wxString::Format(wxT("%s %2.2f"), _("Range"),Range  ), margin, 0);
 
     // Draw the orientation info
+    int w = size.GetWidth();
+    int h = size.GetHeight();
+    wxCoord tw, th;
     wxString dir;
     if (m_pNorthUp->GetValue()) {
         dir=_("North Up");
         // Draw north, east, south and west indicators
         dc.SetTextForeground(wxColour(128,128,128));
-        dc.DrawText(_("N"), size.GetWidth()/2 + 5, 0);
-        dc.DrawText(_("S"), size.GetWidth()/2 + 5, size.GetHeight()-dc.GetCharHeight());
-        dc.DrawText(_("W"), 5, size.GetHeight()/2 - dc.GetCharHeight());
-        dc.DrawText(_("E"), size.GetWidth() - 7 - dc.GetCharWidth(), size.GetHeight()/2 - dc.GetCharHeight());
+        dc.GetTextExtent(_("N"), &tw, &th);
+        dc.DrawText(_("N"), w/2 + margin, 0);
+        dc.GetTextExtent(_("S"), &tw, &th);
+        dc.DrawText(_("S"), w/2 + margin, h - th);
+        dc.GetTextExtent(_("W"), &tw, &th);
+        dc.DrawText(_("W"), margin, h/2 - th);
+        dc.GetTextExtent(_("E"), &tw, &th);
+        dc.DrawText(_("E"), w - margin - tw, h/2 - th);
     } else {
         dir=_("Course Up");
         // Display our own course at to top
         double offset=pPlugIn->GetCog();
         dc.SetTextForeground(wxColour(128,128,128));
-        int cpos=0;
-        dc.DrawText(wxString::Format(_T("%3.0f\u00B0"),offset), size.GetWidth()/2 - dc.GetCharWidth()*2, cpos);
+        wxString cog = wxString::Format(_T("%3.0f\u00B0"),offset);
+        dc.GetTextExtent(cog, &tw, &th);
+        dc.DrawText(cog, w/2 - tw/2, 0);
     }
     dc.SetTextForeground(wxColour(0,0,0));
-    dc.DrawText(dir,  size.GetWidth()-dc.GetCharWidth()*dir.Len()-fh-TEXT_MARGIN, 0);
+    dc.GetTextExtent(dir, &tw, &th);
+    dc.DrawText(dir, w - tw - margin, 0);
     if (m_pBearingLine->GetValue()) {
         // Display and estimated bearing line
         int x = center.x;
         int y = center.y;
         double angle = m_Ebl *(double)((double)3.141592653589/(double)180.);
-        x += sin(angle) * (radius + 20);
-        y -= cos(angle) * (radius + 20);
+        int ext = AisScaled(20, m_Scale);
+        x += sin(angle) * (radius + ext);
+        y -= cos(angle) * (radius + ext);
         dc.DrawLine(center.x, center.y, x, y);
-        int tx = center.x + sin(angle) * (radius - 20) - dc.GetCharWidth() * 1.5;
-        int ty = center.y - cos(angle) * (radius - 20);
+        int tx = center.x + sin(angle) * (radius - ext) - dc.GetCharWidth() * 1.5;
+        int ty = center.y - cos(angle) * (radius - ext);
         double offset=0.;
         if ( !m_pNorthUp->GetValue() ) {
             offset = pPlugIn->GetCog();
@@ -412,4 +456,181 @@ void AisFrame::renderRange(wxDC& dc, wxPoint &center, wxSize &size, int radius) 
         dc.SetTextForeground(wxColour(128,128,128));
         dc.DrawText(wxString::Format(_T("%3.1d\u00B0"),(int)(m_Ebl+offset)%360),tx,ty);
     }
+}
+
+
+#ifdef AISVIEW_OWN_DECORATIONS
+//---------------------------------------------------------------------------------------
+//          Self drawn window decorations (Android)
+//---------------------------------------------------------------------------------------
+void AisFrame::CreateTitleBar(wxWindow *parent, wxSizer *sizer, const wxString& caption) {
+    // Size everything for a finger, based on the font height
+    int ch = GetCharHeight();
+    // At least 2 lines of text high and about 8 mm on a phone
+    int btn = std::max(ch * 2, AisScaled(32, m_Scale));
+
+    m_pTitleBar = new wxPanel(parent, wxID_ANY);
+    wxBoxSizer *tbox = new wxBoxSizer(wxHORIZONTAL);
+    m_pTitleBar->SetSizer(tbox);
+
+    // Close "X" in the upper left corner
+    m_pCloseBtn = new wxButton(m_pTitleBar, wxID_CLOSE, wxT("X"),
+        wxDefaultPosition, wxSize(btn, btn), wxBU_EXACTFIT);
+    wxFont f = m_pCloseBtn->GetFont();
+    f.SetWeight(wxFONTWEIGHT_BOLD);
+    m_pCloseBtn->SetFont(f);
+    m_pCloseBtn->Bind(wxEVT_BUTTON, &AisFrame::OnCloseButton, this);
+    tbox->Add(m_pCloseBtn, 0, wxALIGN_CENTER_VERTICAL | wxALL, 2);
+
+    m_pTitle = new wxStaticText(m_pTitleBar, wxID_ANY, caption);
+    tbox->Add(m_pTitle, 1, wxALIGN_CENTER_VERTICAL | wxLEFT | wxRIGHT, ch);
+    tbox->SetMinSize(wxSize(-1, btn + 4));
+
+    // Drag the title bar (or its text) to move the dialog
+    wxWindow *drag[] = { m_pTitleBar, m_pTitle };
+    for (wxWindow *w : drag) {
+        w->Bind(wxEVT_LEFT_DOWN, &AisFrame::OnDragStart, this);
+        w->Bind(wxEVT_MOTION, &AisFrame::OnDragMotion, this);
+        w->Bind(wxEVT_LEFT_UP, &AisFrame::OnDragEnd, this);
+        w->Bind(wxEVT_MOUSE_CAPTURE_LOST, &AisFrame::OnDragLost, this);
+    }
+
+    ApplyTitleColours();
+    sizer->Add(m_pTitleBar, 0, wxEXPAND);
+}
+
+
+void AisFrame::CreateResizeGrip(wxWindow *parent, wxSizer *sizer) {
+    int sz = std::max(GetCharHeight() * 2, AisScaled(32, m_Scale));
+    m_pGrip = new wxPanel(parent, wxID_ANY, wxDefaultPosition, wxSize(sz, sz));
+    m_pGrip->SetMinSize(wxSize(sz, sz));
+    m_pGrip->SetCursor(wxCursor(wxCURSOR_SIZENWSE));
+    m_pGrip->Bind(wxEVT_PAINT, &AisFrame::OnGripPaint, this);
+    m_pGrip->Bind(wxEVT_LEFT_DOWN, &AisFrame::OnDragStart, this);
+    m_pGrip->Bind(wxEVT_MOTION, &AisFrame::OnDragMotion, this);
+    m_pGrip->Bind(wxEVT_LEFT_UP, &AisFrame::OnDragEnd, this);
+    m_pGrip->Bind(wxEVT_MOUSE_CAPTURE_LOST, &AisFrame::OnDragLost, this);
+    sizer->Add(m_pGrip, 0, wxALIGN_RIGHT);
+}
+
+
+void AisFrame::ApplyTitleColours() {
+    if (!m_pTitleBar) return;
+    wxColour bar, txt;
+    GetGlobalColor(_T("DILG2"), &bar);
+    GetGlobalColor(_T("UITX1"), &txt);
+    m_pTitleBar->SetBackgroundColour(bar);
+    m_pTitle->SetForegroundColour(txt);
+    m_pTitleBar->Refresh();
+}
+
+
+void AisFrame::OnCloseButton( wxCommandEvent& event ) {
+    Close();
+}
+
+
+void AisFrame::OnDragStart( wxMouseEvent& event ) {
+    wxWindow *w = wxDynamicCast(event.GetEventObject(), wxWindow);
+    if (!w) return;
+    m_pDragWin        = w;
+    m_DragMode        = (w == m_pGrip) ? DRAG_RESIZE : DRAG_MOVE;
+    // Screen coordinates, so moving the window does not disturb the delta
+    m_DragStartScreen = w->ClientToScreen(event.GetPosition());
+    m_DragStartPos    = GetPosition();
+    m_DragStartSize   = GetSize();
+    if (!w->HasCapture()) w->CaptureMouse();
+}
+
+
+void AisFrame::OnDragMotion( wxMouseEvent& event ) {
+    if (m_DragMode == DRAG_NONE || !m_pDragWin || !event.LeftIsDown()) {
+        event.Skip();
+        return;
+    }
+    wxPoint now   = m_pDragWin->ClientToScreen(event.GetPosition());
+    wxPoint delta = now - m_DragStartScreen;
+    if (m_DragMode == DRAG_MOVE) {
+        wxPoint p = m_DragStartPos + delta;
+        // Keep the title bar reachable
+        p.x = std::max(p.x, 0);
+        p.y = std::max(p.y, 0);
+        Move(p);
+    } else {
+        int minw = MinRadius() + 2 * AisScaled(SPACER_MARGIN, m_Scale);
+        int minh = MinRadius() + 2 * AisScaled(SPACER_MARGIN, m_Scale);
+        wxSize s(std::max(m_DragStartSize.GetWidth()  + delta.x, minw),
+                 std::max(m_DragStartSize.GetHeight() + delta.y, minh));
+        SetSize(s);
+        Layout();
+        Refresh();
+    }
+}
+
+
+void AisFrame::OnDragEnd( wxMouseEvent& event ) {
+    if (m_pDragWin && m_pDragWin->HasCapture()) m_pDragWin->ReleaseMouse();
+    m_pDragWin = 0;
+    m_DragMode = DRAG_NONE;
+}
+
+
+void AisFrame::OnDragLost( wxMouseCaptureLostEvent& event ) {
+    m_pDragWin = 0;
+    m_DragMode = DRAG_NONE;
+}
+
+
+void AisFrame::OnGripPaint( wxPaintEvent& event ) {
+    wxPaintDC dc(m_pGrip);
+    wxSize s = m_pGrip->GetClientSize();
+    wxColour c;
+    GetGlobalColor(_T("UITX1"), &c);
+    dc.SetPen(wxPen(c, AisScaled(2, m_Scale)));
+    // Three diagonal lines in the bottom right corner
+    for (int i = 1; i <= 3; i++) {
+        int d = i * s.GetWidth() / 4;
+        dc.DrawLine(s.GetWidth() - d, s.GetHeight() - 2, s.GetWidth() - 2, s.GetHeight() - d);
+    }
+}
+#endif
+
+
+//---------------------------------------------------------------------------------------
+//          Screen scaling
+//---------------------------------------------------------------------------------------
+double AisViewScale(wxWindow *win) {
+    double scale = 1.0;
+#ifdef __OCPN__ANDROID__
+    // OpenCPN's toolbar scale already combines the screen density with
+    // the user's scale setting, sized so tools are about 9 mm.
+    scale = GetOCPNGUIToolScaleFactor_PlugIn();
+#else
+    // OS display scaling (e.g. Windows 150%). Identity where wx already
+    // works in DPI independent units (macOS, GTK3).
+  #if wxCHECK_VERSION(3,1,0)
+    if (win) scale = win->FromDIP(1000) / 1000.0;
+  #endif
+    // The user's "User Interface scale factor" in OpenCPN options
+    double base = GetOCPNGUIToolScaleFactor_PlugIn(0);
+    if (base > 0.0) scale *= GetOCPNGUIToolScaleFactor_PlugIn() / base;
+#endif
+    if (!(scale > 0.0)) scale = 1.0;        // also catches NaN
+    return std::min(std::max(scale, 0.5), 6.0);
+}
+
+
+int AisScaled(double design_px, double scale) {
+    return std::max(1, wxRound(design_px * scale));
+}
+
+
+int AisFrame::MinRadius() {
+    // Scale the minimum radius, but keep the radar on a small screen
+    int dw, dh;
+    ::wxDisplaySize(&dw, &dh);
+    int limit = std::min(dw, dh) * 2 / 5;
+    int r = AisScaled(MIN_RADIUS, m_Scale);
+    if (limit > 0) r = std::min(r, limit);
+    return std::max(r, 50);
 }

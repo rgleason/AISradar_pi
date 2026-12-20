@@ -41,6 +41,19 @@
 #define MIN_RADIUS                  150
 #define TEXT_MARGIN                 5
 #define SPACER_MARGIN               5
+
+// Screen scale factor for the radar drawing: 1.0 is the original design at
+// 96 dpi. Follows the OS display scaling (desktop), the screen density
+// (Android) and the user's OpenCPN "User Interface scale factor".
+double AisViewScale(wxWindow *win);
+// Round a design size in pixels to screen pixels, never below 1
+int    AisScaled(double design_px, double scale);
+
+// On Android (wxQt) there is no window manager: top-level dialogs get no
+// title bar, close box or resize border. Draw our own there.
+#if defined(__OCPN__ANDROID__) && !defined(AISVIEW_OWN_DECORATIONS)
+    #define AISVIEW_OWN_DECORATIONS
+#endif
 #ifdef WIN32
     #define   MyFit(a)    Fit(a)
 #else
@@ -119,6 +132,7 @@ private:
     void renderRange( wxDC& dc, wxPoint &center, wxSize &size, int radius );
     void renderBoats(wxDC& dc, wxPoint &center, wxSize &size, int radius, ArrayOfPlugIn_AIS_Targets *AisTargets );
     void TrimAisField(wxString *fld);
+    int  MinRadius();
     
     //    Data
     wxWindow               *pParent;
@@ -132,6 +146,30 @@ private:
     double                  m_Ebl;
     int                     m_Range;
     ViewState              *m_pViewState;
+    double                  m_Scale;
+
+#ifdef AISVIEW_OWN_DECORATIONS
+    void CreateTitleBar(wxWindow *parent, wxSizer *sizer, const wxString& caption);
+    void CreateResizeGrip(wxWindow *parent, wxSizer *sizer);
+    void OnCloseButton( wxCommandEvent& event );
+    void OnDragStart( wxMouseEvent& event );
+    void OnDragMotion( wxMouseEvent& event );
+    void OnDragEnd( wxMouseEvent& event );
+    void OnDragLost( wxMouseCaptureLostEvent& event );
+    void OnGripPaint( wxPaintEvent& event );
+    void ApplyTitleColours();
+
+    enum DragMode { DRAG_NONE, DRAG_MOVE, DRAG_RESIZE };
+    wxPanel                *m_pTitleBar;
+    wxStaticText           *m_pTitle;
+    wxButton               *m_pCloseBtn;
+    wxPanel                *m_pGrip;
+    wxWindow               *m_pDragWin;
+    DragMode                m_DragMode;
+    wxPoint                 m_DragStartScreen;
+    wxPoint                 m_DragStartPos;
+    wxSize                  m_DragStartSize;
+#endif
 };
 
 #endif

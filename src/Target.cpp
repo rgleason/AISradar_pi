@@ -33,6 +33,9 @@
 #endif //precompiled headers
 
 #include <wx/mstream.h>
+#include <algorithm>
+#include <cmath>
+#include <map>
 #include "Target.h"
 
 #ifdef __WXMSW__
@@ -76,6 +79,29 @@ static const wxImage   *YachtImg[4] = {
 static wxMemoryInputStream BaseStation ("\211PNG\r\n\032\n\000\000\000\rIHDR\000\000\000\023\000\000\000\027\b\006\000\000\000\351\301t\332\000\000\000\004sBIT\b\b\b\b|\bd\210\000\000\000\011pHYs\000\000\r\327\000\000\r\327\001B(\233x\000\000\000\031tEXtSoftware\000www.inkscape.org\233\356<\032\000\000\000\323IDAT8\215\355\322\255JDQ\024\305\361\337\276\n\032\004\2030Y'X,\023\304`1\013>\202\006\301h\266\033|\006Alc\260\011f\215\266\301W\3200E\233O\260-7\b\036\317\275L2\334\005\247\034\366\372\263\366\207\314T{8\300\013\366:k+\220\300\005n1\302\035\316k\260FA\021\261\216{|e\346Yf~f\3461\226#b\032\021k%_)\321\004\317\330\375#\361>\236\260Sm\023\247x\300F\307\034Gx\304\311/\030Vq\203K4]\203n=K\270\3025V\332?\3436\366a\037H\001z\324\372\3070\303\346\"\240\037\300-\314\032\3143\363\275\270\235\236\312\3147\314\213\247\261\250\006\330\000\033`\377\023\026\370\300k\317\332\232\266\277\001\265\364?\353L\240/\231\000\000\000\000IEND\256B`\202", 342);
 static const wxImage   *BaseImg = new wxImage(BaseStation);
 
+// The images above are drawn for a 96 dpi screen. Return a copy enlarged
+// for the current screen scale, cached so it is only resampled once.
+static const wxImage &ScaledImage(const wxImage *src, double scale) {
+    static std::map<const wxImage *, wxImage> cache;
+    static double cachedScale = 0.0;
+    if (fabs(scale - 1.0) < 0.01) return *src;
+    if (scale != cachedScale) {
+        cache.clear();
+        cachedScale = scale;
+    }
+    std::map<const wxImage *, wxImage>::iterator it = cache.find(src);
+    if (it == cache.end()) {
+        int w = std::max(1, wxRound(src->GetWidth()  * scale));
+        int h = std::max(1, wxRound(src->GetHeight() * scale));
+        it = cache.insert(std::make_pair(src, src->Scale(w, h, wxIMAGE_QUALITY_HIGH))).first;
+    }
+    return it->second;
+}
+
+static int Scaled(double design_px, double scale) {
+    return std::max(1, wxRound(design_px * scale));
+}
+
 
 //---------------------------------------------------------------------------------------
 //          Radar target Implementation
@@ -114,13 +140,22 @@ Target::Target()
     Sog( 0.0 ),
     Rot( 0 ),
     TargetWidth( TargetImg[PI_AIS_NO_ALARM]->GetWidth() ),
-    TargetHeight( TargetImg[PI_AIS_NO_ALARM]->GetHeight() )
+    TargetHeight( TargetImg[PI_AIS_NO_ALARM]->GetHeight() ),
+    Scale( 1.0 )
 {
     TargetCenter = wxPoint( TargetWidth/2, TargetHeight/2 );
 }
 
 
 Target::~Target( ) {
+}
+
+
+void Target::SetScale(double scale) {
+    Scale        = scale;
+    TargetWidth  = ScaledImage(TargetImg[PI_AIS_NO_ALARM], Scale).GetWidth();
+    TargetHeight = ScaledImage(TargetImg[PI_AIS_NO_ALARM], Scale).GetHeight();
+    TargetCenter = wxPoint( TargetWidth/2, TargetHeight/2 );
 }
 
 
@@ -166,7 +201,7 @@ void Target::DrawSpeedVector(wxDC& dc, const int x, const int y, const double co
         int vsize  = ((double)ArrowMinutes/60)* Sog / Range * (double)Radius ;
         int vx    = x + sin(cog) * vsize;
         int vy    = y - cos(cog) * vsize;
-        dc.SetPen( wxPen( wxColor(0,0,0), 2, wxPENSTYLE_SOLID ) );
+        dc.SetPen( wxPen( wxColor(0,0,0), Scaled(2, Scale), wxPENSTYLE_SOLID ) );
         dc.DrawLine(x,y,vx,vy);
 
         // and the rate of turn vector
@@ -177,9 +212,9 @@ void Target::DrawSpeedVector(wxDC& dc, const int x, const int y, const double co
             } else {
                 rotangle -= (double)3.141592653589/2.;
             }
-            int nx = vx + sin(rotangle) * VECTOR_SIZE;
-            int ny = vy - cos(rotangle) * VECTOR_SIZE;
-            dc.SetPen( wxPen( wxColor(0,0,0), 2, wxPENSTYLE_SOLID ) );
+            int nx = vx + sin(rotangle) * VECTOR_SIZE * Scale;
+            int ny = vy - cos(rotangle) * VECTOR_SIZE * Scale;
+            dc.SetPen( wxPen( wxColor(0,0,0), Scaled(2, Scale), wxPENSTYLE_SOLID ) );
             dc.DrawLine(vx,vy,nx,ny);
         }
     }
@@ -191,7 +226,7 @@ void Target::DrawSpecialState(wxDC &dc, const int x, const int y, const double c
     if (Tstatus == UNDERWAY_USING_ENGINE) return;
 
     // set a pen and color to draw with
-    dc.SetPen( wxPen( wxColor( 0, 0, 0 ), 2, wxPENSTYLE_SOLID ) );
+    dc.SetPen( wxPen( wxColor( 0, 0, 0 ), Scaled(2, Scale), wxPENSTYLE_SOLID ) );
     dc.SetBrush( wxBrush( wxColor( 0, 0, 0 ), wxBRUSHSTYLE_SOLID ) );
 
     // calculate drawing postion
@@ -254,14 +289,26 @@ void Target::DrawSpecialState(wxDC &dc, const int x, const int y, const double c
 
 
 void Target::ShowName(wxDC& dc, const int x, const int y) {
+        // Use OpenCPN's "AIS Target Name" font: it follows the user's
+        // font settings and the screen density
         wxFont fnt = dc.GetFont();
-        fnt.SetPointSize(8);
-        dc.SetFont(fnt);
-        if (Name.StartsWith(wxT("Unknown"))) {
-            dc.DrawText(wxString::Format(wxT("%07d"),Mmsi), x+15,y-5);
+        wxFont *pf = GetOCPNScaledFont_PlugIn(wxGetTranslation(wxS("AIS Target Name")), 0);
+        if (pf && pf->IsOk()) {
+            fnt = *pf;
         } else {
-            dc.DrawText(Name, x+10,y-5);
-        }    
+            fnt.SetPointSize(8);
+        }
+        dc.SetFont(fnt);
+        wxString label;
+        if (Name.StartsWith(wxT("Unknown"))) {
+            label = wxString::Format(wxT("%07d"),Mmsi);
+        } else {
+            label = Name;
+        }
+        // Just right of the symbol, vertically centred on the target
+        wxCoord tw, th;
+        dc.GetTextExtent(label, &tw, &th);
+        dc.DrawText(label, x + TargetWidth/2 + Scaled(2, Scale), y - th/2);
 }
 
 
@@ -269,16 +316,18 @@ void Target::DrawShape(wxDC& dc, const int x, const int y, const double cog) {
         DrawSpeedVector(dc, x, y, cog);
         // Rotate the target image to reflect its course
         // ignore base stations
-        wxBitmap bm = wxBitmap( *TargetImg[1] );
+        wxBitmap bm;
         if (State==0 && Name.StartsWith(wxT("Unknown"))) {
             State=(plugin_ais_alarm_type)3;
         }
         if (Tclass==AIS_BASE) {
-            bm= wxBitmap(*BaseImg);
-        } else if (Tclass==AIS_CLASS_B) {
-            bm= wxBitmap(YachtImg[State]->Rotate(-cog,TargetCenter));
+            bm= wxBitmap(ScaledImage(BaseImg, Scale));
         } else {
-            bm= wxBitmap(TargetImg[State]->Rotate(-cog,TargetCenter));
+            const wxImage &img = (Tclass==AIS_CLASS_B)
+                ? ScaledImage(YachtImg[State], Scale)
+                : ScaledImage(TargetImg[State], Scale);
+            wxPoint c(img.GetWidth()/2, img.GetHeight()/2);
+            bm= wxBitmap(img.Rotate(-cog, c));
         }
 
         // put the center of the rotated image on the calculated spot

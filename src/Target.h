@@ -103,6 +103,7 @@ public:
                    ais_transponder_class tclass, ais_nav_status tstatus, plugin_ais_alarm_type state,
                    int rot
                     );
+    void SetScale(double scale);                                  // screen scale factor
     bool Render( wxDC& dc);                                       // render the target
 
 private:
@@ -133,6 +134,7 @@ private:
     int                       TargetWidth;
     int                       TargetHeight;
     wxPoint                   TargetCenter;
+    double                    Scale;
 };
 
 #endif

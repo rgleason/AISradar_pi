@@ -36,6 +36,8 @@ void initialize_images(void)
 
     fn.SetFullName(_T("aisradar.svg"));
     _svg_aisradar = fn.GetFullPath();
+    fn.SetFullName(_T("aisradar_rollover.svg"));
+    _svg_aisradar_rollover = fn.GetFullPath();
     fn.SetFullName(_T("aisradar_toggled.svg"));
     _svg_aisradar_toggled = fn.GetFullPath();
 
