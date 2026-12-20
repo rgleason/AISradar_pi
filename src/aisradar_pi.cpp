@@ -101,7 +101,11 @@ static wxBitmap HostBuiltPanelBitmap() {
     svg.SetPath(GetPluginDataDir("aisradar_pi"));
     svg.AppendDir("data");
     svg.SetFullName("aisradar_panel.svg");
-    return GetBitmapFromSVGFile(svg.GetFullPath(), 128, 128);
+    // OpenCPN rescales it to match the other icons. On Android the host
+    // caches the render as icons/aisradar_panel.png and reuses it while the
+    // size matches: 1.4.24-1.4.26 cached a 128x128 render of the SVG without
+    // a viewBox (drawing stuck at 32 px in a corner), so use another size.
+    return GetBitmapFromSVGFile(svg.GetFullPath(), 96, 96);
 }
 #endif
 

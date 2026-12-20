@@ -212,13 +212,6 @@ bool AisFrame::Create ( wxWindow *parent, aisradar_pi *ppi, wxWindowID id,
 
     // Native controls do not always inherit: set the font on each one
     ApplyFont(panel);
-#ifdef __OCPN__ANDROID__
-    // Finger sized controls, the same height as the Close button
-    int touch = std::max(GetCharHeight() * 2, AisScaled(32, m_Scale));
-    m_pRange->SetMinSize(wxSize(-1, touch));
-    m_pNorthUp->SetMinSize(wxSize(-1, touch));
-    m_pBearingLine->SetMinSize(wxSize(-1, touch));
-#endif
 
     // Add timer
     m_Timer = new wxTimer(this, tmRefreshId);
@@ -526,10 +519,10 @@ void AisFrame::renderRange(wxDC& dc, wxPoint &center, wxSize &size, int radius) 
 //          Self drawn window decorations (Android)
 //---------------------------------------------------------------------------------------
 void AisFrame::CreateTitleBar(wxWindow *parent, wxSizer *sizer, const wxString& caption) {
-    // Size everything for a finger, based on the font height
+    // Just taller than one line of text: still a finger sized target
+    // with the large Android font, without wasting the screen
     int ch = GetCharHeight();
-    // At least 2 lines of text high and about 8 mm on a phone
-    int btn = std::max(ch * 2, AisScaled(32, m_Scale));
+    int btn = ch + AisScaled(4, m_Scale);
 
     m_pTitleBar = new wxPanel(parent, wxID_ANY);
     wxBoxSizer *tbox = new wxBoxSizer(wxHORIZONTAL);
@@ -540,10 +533,9 @@ void AisFrame::CreateTitleBar(wxWindow *parent, wxSizer *sizer, const wxString& 
     tbox->Add(m_pTitle, 1, wxALIGN_CENTER_VERTICAL | wxLEFT | wxRIGHT, ch);
 
     m_pCloseBtn = new wxButton(m_pTitleBar, wxID_ANY, _("Close"));
-    m_pCloseBtn->SetMinSize(wxSize(-1, btn));
     m_pCloseBtn->Bind(wxEVT_BUTTON, &AisFrame::OnCloseButton, this);
-    tbox->Add(m_pCloseBtn, 0, wxALIGN_CENTER_VERTICAL | wxALL, 2);
-    tbox->SetMinSize(wxSize(-1, btn + 4));
+    tbox->Add(m_pCloseBtn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, AisScaled(2, m_Scale));
+    tbox->SetMinSize(wxSize(-1, btn));
 
     // Drag the title bar (or its text) to move the dialog
     wxWindow *drag[] = { m_pTitleBar, m_pTitle };
@@ -560,7 +552,8 @@ void AisFrame::CreateTitleBar(wxWindow *parent, wxSizer *sizer, const wxString& 
 
 
 void AisFrame::CreateResizeGrip(wxWindow *parent, wxSizer *sizer) {
-    int sz = std::max(GetCharHeight() * 2, AisScaled(32, m_Scale));
+    // One text line square: no taller than the controls beside it
+    int sz = GetCharHeight();
     m_pGrip = new wxPanel(parent, wxID_ANY, wxDefaultPosition, wxSize(sz, sz));
     m_pGrip->SetMinSize(wxSize(sz, sz));
     m_pGrip->SetCursor(wxCursor(wxCURSOR_SIZENWSE));
